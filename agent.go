@@ -540,6 +540,8 @@ func (a Agent) poll(ctx context.Context, ecID principal.Principal, requestID Req
 					return nil, err
 				}
 				return nil, fmt.Errorf("(%d) %s", uint64FromBytes(code), string(message))
+			case "done":
+				return nil, ErrReplyPruned
 			}
 		}
 

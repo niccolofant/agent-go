@@ -116,6 +116,45 @@ func TestCallAndWaitV4InvalidCertificateFallsBackToPoll(t *testing.T) {
 	}
 }
 
+// A pruned response is terminal: both the synchronous certificate and a polled
+// one return ErrReplyPruned at once instead of polling out the budget.
+func TestCallAndWaitReturnsReplyPrunedOnDone(t *testing.T) {
+	for _, sync := range []bool{true, false} {
+		requestID := RequestID{7, 8, 9}
+		signer, rootKey := callCertificateSigner(t)
+		rawDone := marshalCertificate(t, signedDoneCertificate(t, signer, requestID, time.Now()))
+		var polls atomic.Int32
+		a := callTestAgent(t, rootKey, func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case hasPathSuffix(r.URL.Path, "/call"):
+				if sync {
+					writeCBOR(t, w, map[string]any{"status": "replied", "certificate": rawDone})
+					return
+				}
+				w.WriteHeader(http.StatusAccepted)
+			case hasPathSuffix(r.URL.Path, "/read_state"):
+				polls.Add(1)
+				writeCBOR(t, w, map[string]any{"certificate": rawDone})
+			default:
+				http.NotFound(w, r)
+			}
+		})
+		a.timeout = 10 * time.Second
+
+		started := time.Now()
+		err := callTestRequest(a, requestID).CallAndWaitWithContext(context.Background(), new([]byte))
+		if !errors.Is(err, ErrReplyPruned) {
+			t.Fatalf("sync=%v: error = %v, want ErrReplyPruned", sync, err)
+		}
+		if elapsed := time.Since(started); elapsed > time.Second {
+			t.Fatalf("sync=%v: returned after %v, want at once", sync, elapsed)
+		}
+		if want := map[bool]int32{true: 0, false: 1}[sync]; polls.Load() != want {
+			t.Fatalf("sync=%v: read_state polls = %d, want %d", sync, polls.Load(), want)
+		}
+	}
+}
+
 func TestCallAndWaitRetriesTransientReadStateFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -314,6 +353,21 @@ func callCertificateSigner(t testing.TB) (*bls.SecretKey, []byte) {
 
 func signedCallCertificate(t testing.TB, secretKey *bls.SecretKey, requestID RequestID, reply []byte, at time.Time) certification.Certificate {
 	t.Helper()
+	return signedStatusCertificate(t, secretKey, requestID, hashtree.Fork{
+		LeftTree:  hashtree.Labeled{Label: hashtree.Label("reply"), Tree: hashtree.Leaf(reply)},
+		RightTree: hashtree.Labeled{Label: hashtree.Label("status"), Tree: hashtree.Leaf("replied")},
+	}, at)
+}
+
+// signedDoneCertificate certifies a request whose response was pruned.
+func signedDoneCertificate(t testing.TB, secretKey *bls.SecretKey, requestID RequestID, at time.Time) certification.Certificate {
+	t.Helper()
+	return signedStatusCertificate(t, secretKey, requestID,
+		hashtree.Labeled{Label: hashtree.Label("status"), Tree: hashtree.Leaf("done")}, at)
+}
+
+func signedStatusCertificate(t testing.TB, secretKey *bls.SecretKey, requestID RequestID, status hashtree.Node, at time.Time) certification.Certificate {
+	t.Helper()
 	rawTime, err := leb128.EncodeUnsigned(big.NewInt(at.UnixNano()))
 	if err != nil {
 		t.Fatal(err)
@@ -321,13 +375,7 @@ func signedCallCertificate(t testing.TB, secretKey *bls.SecretKey, requestID Req
 
 	requestTree := hashtree.Labeled{
 		Label: hashtree.Label("request_status"),
-		Tree: hashtree.Labeled{
-			Label: requestID[:],
-			Tree: hashtree.Fork{
-				LeftTree:  hashtree.Labeled{Label: hashtree.Label("reply"), Tree: hashtree.Leaf(reply)},
-				RightTree: hashtree.Labeled{Label: hashtree.Label("status"), Tree: hashtree.Leaf("replied")},
-			},
-		},
+		Tree:  hashtree.Labeled{Label: requestID[:], Tree: status},
 	}
 	tree := hashtree.Fork{
 		LeftTree:  requestTree,

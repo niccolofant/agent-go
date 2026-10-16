@@ -14,6 +14,13 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// ErrReplyPruned reports a certified request status of "done": the call
+// reached a terminal state and the subnet has since forgotten its response,
+// so waiting cannot recover it. It does not prove the call took effect: a call
+// rejected after induction (for instance expired before it started executing)
+// is pruned to "done" too. Learn the outcome from the canister instead.
+var ErrReplyPruned = errors.New("request status done: response pruned")
+
 // CallAndWait calls a method on a canister and waits for the result.
 func (c APIRequest[_, Out]) CallAndWait(out Out) error {
 	return c.CallAndWaitWithContext(c.a.ctx, out)
@@ -52,6 +59,9 @@ func (c APIRequest[_, Out]) CallAndWaitWithContext(ctx context.Context, out Out)
 		path := []hashtree.Label{hashtree.Label("request_status"), c.requestID[:]}
 		if raw, err := certificate.Tree.Lookup(append(path, hashtree.Label("reply"))...); err == nil {
 			return c.unmarshal(raw, out)
+		}
+		if status, err := certificate.Tree.Lookup(append(path, hashtree.Label("status"))...); err == nil && string(status) == "done" {
+			return ErrReplyPruned
 		}
 
 		rejectCode, err := certificate.Tree.Lookup(append(path, hashtree.Label("reject_code"))...)
