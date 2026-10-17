@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"time"
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/niccolofant/agent-go/principal"
@@ -33,6 +34,7 @@ type PreparedCall struct {
 	args     []byte
 	id       RequestID
 	expiry   uint64
+	signedAt time.Time // zero for a restored call
 	rootHash [32]byte
 }
 
@@ -47,6 +49,9 @@ func (p PreparedCall) MethodName() string    { return p.method }
 func (p PreparedCall) Arguments() []byte     { return bytes.Clone(p.args) }
 func (p PreparedCall) RequestID() RequestID  { return p.id }
 func (p PreparedCall) IngressExpiry() uint64 { return p.expiry }
+
+// SignedAt is when an exported call was signed; zero for a restored one.
+func (p PreparedCall) SignedAt() time.Time { return p.signedAt }
 
 // RootKeyHash identifies the agent's configured trust root at verification.
 // This is LOCAL context, not a network ID covered by the ingress signature.
@@ -69,6 +74,7 @@ func (c APIRequest[In, Out]) ExportCall() (*PreparedCall, error) {
 	if p.id != c.requestID || p.expiry != c.ingressExpiry || p.method != c.methodName || !p.canister.Equal(c.effectiveCanisterID) {
 		return nil, fmt.Errorf("%w: request metadata", ErrInvalidPreparedCall)
 	}
+	p.signedAt = c.signedAt
 	return p, nil
 }
 

@@ -79,7 +79,7 @@ func (c APIRequest[_, Out]) CallAndWaitWithContext(ctx context.Context, out Out)
 	}
 
 poll:
-	raw, err := c.a.poll(ctx, c.effectiveCanisterID, c.requestID)
+	raw, err := c.a.poll(ctx, c.effectiveCanisterID, c.requestID, c.ingressExpiry, c.signedAt)
 	if err != nil {
 		return err
 	}

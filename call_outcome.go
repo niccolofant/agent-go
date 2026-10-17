@@ -28,7 +28,8 @@ var ErrCallCertificateContext = errors.New("invalid call certificate context")
 
 // CallStatus describes certified request-status evidence, not economic success.
 // The zero value is invalid. Neither absence, rejection nor expiry proves that
-// a call had no effects. Done means the response has been forgotten.
+// a call had no effects; only CallStatusExpired does. Done means the response
+// has been forgotten.
 type CallStatus string
 
 const (
@@ -39,6 +40,9 @@ const (
 	CallStatusReplied    CallStatus = "replied"
 	CallStatusRejected   CallStatus = "rejected"
 	CallStatusDone       CallStatus = "done"
+	// CallStatusExpired is absence that proves the call never entered the IC
+	// and never will (see ErrExpired). Only CallStates reports it.
+	CallStatusExpired CallStatus = "expired"
 )
 
 // CallCertificateOptions defines local freshness policy. MaxAge must be

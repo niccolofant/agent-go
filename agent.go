@@ -116,6 +116,7 @@ type APIRequest[In, Out any] struct {
 	effectiveCanisterID principal.Principal
 	requestID           RequestID
 	ingressExpiry       uint64
+	signedAt            time.Time // when the envelope was signed, before submission
 	data                []byte
 }
 
@@ -162,6 +163,7 @@ func CreateAPIRequestWithOptions[In, Out any](
 		return nil, err
 	}
 	nonce := newNonce()
+	signedAt := time.Now()
 	requestID, data, err := a.sign(Request{
 		Type:          typ,
 		Sender:        a.Sender(),
@@ -182,6 +184,7 @@ func CreateAPIRequestWithOptions[In, Out any](
 		effectiveCanisterID: effectiveCanisterID,
 		requestID:           *requestID,
 		ingressExpiry:       ingressExpiry,
+		signedAt:            signedAt,
 		data:                data,
 	}, nil
 }
@@ -497,7 +500,9 @@ func (a Agent) expiryDate() uint64 {
 	return uint64(time.Now().Add(a.ingressExpiry).UnixNano())
 }
 
-func (a Agent) poll(ctx context.Context, ecID principal.Principal, requestID RequestID) ([]byte, error) {
+// poll reads the request status until the call is terminal, returning
+// ErrExpired once a certificate proves it never entered the IC.
+func (a Agent) poll(ctx context.Context, ecID principal.Principal, requestID RequestID, expiry uint64, signedAt time.Time) ([]byte, error) {
 	if ctx == nil {
 		ctx = a.ctx
 	}
@@ -509,7 +514,10 @@ func (a Agent) poll(ctx context.Context, ecID principal.Principal, requestID Req
 
 	for {
 		a.logger.Printf("[AGENT] POLL %s %x", ecID, requestID)
-		data, node, err := a.requestStatus(pollCtx, ecID, requestID)
+		data, node, at, err := a.requestStatusAt(pollCtx, ecID, requestID)
+		if err == nil && len(data) == 0 && neverInducted(at, signedAt, expiry) {
+			return nil, ErrExpired
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -656,13 +664,24 @@ func (a Agent) ReadSubnetStateCertificateContext(ctx context.Context, subnetID p
 }
 
 func (a Agent) requestStatus(ctx context.Context, ecID principal.Principal, requestID RequestID) ([]byte, hashtree.Node, error) {
+	status, node, _, err := a.requestStatusAt(ctx, ecID, requestID)
+	return status, node, err
+}
+
+// requestStatusAt is requestStatus plus the certificate's time.
+func (a Agent) requestStatusAt(ctx context.Context, ecID principal.Principal, requestID RequestID) ([]byte, hashtree.Node, time.Time, error) {
 	a.logger.Printf("[AGENT] REQUEST STATUS %s %x", ecID, requestID)
 	path := []hashtree.Label{hashtree.Label("request_status"), requestID[:]}
 	certificate, err := a.readStateCertificate(ctx, ecID, [][]hashtree.Label{path})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, time.Time{}, err
 	}
-	return handleStatus(path, certificate)
+	at, err := certificate.Time()
+	if err != nil {
+		return nil, nil, time.Time{}, err
+	}
+	status, node, err := handleStatus(path, certificate)
+	return status, node, at, err
 }
 
 func (a Agent) sign(request Request) (*RequestID, []byte, error) {

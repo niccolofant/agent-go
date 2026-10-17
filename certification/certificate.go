@@ -339,17 +339,30 @@ type Certificate struct {
 	Delegation *Delegation `cbor:"delegation"`
 }
 
-// VerifyTime verifies the time of a certificate.
-func (c Certificate) VerifyTime(ingressExpiry time.Duration) error {
+// Time is the certificate's /time: the subnet time of the certified state.
+// Every read_state and call certificate reveals it.
+func (c Certificate) Time() (time.Time, error) {
 	rawTime, err := c.Tree.Lookup(hashtree.Label("time"))
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	t, err := leb128.DecodeUnsigned(bytes.NewReader(rawTime))
 	if err != nil {
+		return time.Time{}, err
+	}
+	if !t.IsInt64() {
+		return time.Time{}, fmt.Errorf("certificate time out of range")
+	}
+	return time.Unix(0, t.Int64()), nil
+}
+
+// VerifyTime verifies the time of a certificate.
+func (c Certificate) VerifyTime(ingressExpiry time.Duration) error {
+	t, err := c.Time()
+	if err != nil {
 		return err
 	}
-	if int64(ingressExpiry) < time.Now().UnixNano()-t.Int64() {
+	if int64(ingressExpiry) < time.Now().UnixNano()-t.UnixNano() {
 		return fmt.Errorf("certificate outdated, exceeds ingress expiry")
 	}
 	return nil
