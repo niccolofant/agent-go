@@ -1,12 +1,13 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
+	"slices"
 	"sync"
 	"time"
 
-	"github.com/fxamacker/cbor/v2"
 	"github.com/niccolofant/agent-go/certification"
 	"github.com/niccolofant/agent-go/certification/hashtree"
 	"github.com/niccolofant/agent-go/principal"
@@ -217,22 +218,26 @@ func queryVerificationPublicKeysForIdentities(certificate *certification.Certifi
 	return keys, nil
 }
 
+// queryVerificationCanisterRanges returns the canister ranges the certificate
+// proves subnetID hosts: the keys fetched for one canister then serve every
+// canister of those ranges. Which canisters a subnet hosts is the root's to
+// say, so the ranges are read where the root signed them: in the delegation,
+// or in the tree of the root subnet's own certificate, which has none. What a
+// delegated subnet's tree says of its own ranges is not read: a reply signed
+// by that subnet's nodes would otherwise verify for a canister another subnet
+// hosts. Under the sharded layout (certification.LookupCanisterRanges) a
+// delegation reveals the shard that covers the canister it was asked for, so
+// the ranges returned may be a part of the subnet's.
 func queryVerificationCanisterRanges(certificate *certification.Certificate, subnetID principal.Principal) certification.CanisterRanges {
-	var canisterRanges certification.CanisterRanges
-	rawCanisterRanges, err := certificate.Tree.Lookup(hashtree.Label("subnet"), subnetID.Raw, hashtree.Label("canister_ranges"))
-	if err == nil {
-		_ = cbor.Unmarshal(rawCanisterRanges, &canisterRanges)
-		return canisterRanges
+	tree := certificate.Tree
+	if certificate.Delegation != nil {
+		tree = certificate.Delegation.Certificate.Tree
 	}
-	if certificate.Delegation == nil {
-		return nil
-	}
-	rawCanisterRanges, err = certificate.Delegation.Certificate.Tree.Lookup(hashtree.Label("subnet"), subnetID.Raw, hashtree.Label("canister_ranges"))
+	ranges, err := certification.LookupCanisterRanges(tree, subnetID)
 	if err != nil {
 		return nil
 	}
-	_ = cbor.Unmarshal(rawCanisterRanges, &canisterRanges)
-	return canisterRanges
+	return ranges
 }
 
 func queryVerificationHasAll(keys map[string]ed25519.PublicKey, identities []principal.Principal) bool {
@@ -280,9 +285,7 @@ func (c *queryVerificationKeyCache) store(ecID principal.Principal, keys *queryV
 		merged := existing.clone()
 		merged.refreshAfter = keys.refreshAfter
 		merged.validUntil = keys.validUntil
-		if len(keys.canisterRanges) != 0 {
-			merged.canisterRanges = cloneCanisterRanges(keys.canisterRanges)
-		}
+		merged.canisterRanges = mergeCanisterRanges(merged.canisterRanges, keys.canisterRanges)
 		for k, v := range keys.keys {
 			merged.keys[k] = append(ed25519.PublicKey(nil), v...)
 		}
@@ -381,6 +384,22 @@ func (s *queryVerificationKeySet) clone() *queryVerificationKeySet {
 		refreshAfter:   s.refreshAfter,
 		validUntil:     s.validUntil,
 	}
+}
+
+// mergeCanisterRanges adds to ranges, which it owns, a copy of each range of
+// more it does not hold yet. A subnet's ranges arrive a shard at a time
+// (queryVerificationCanisterRanges), so one fetch must not replace what
+// another learned.
+func mergeCanisterRanges(ranges, more certification.CanisterRanges) certification.CanisterRanges {
+	for _, r := range more {
+		known := slices.ContainsFunc(ranges, func(have certification.CanisterRange) bool {
+			return bytes.Equal(have.From.Raw, r.From.Raw) && bytes.Equal(have.To.Raw, r.To.Raw)
+		})
+		if !known {
+			ranges = append(ranges, cloneCanisterRanges(certification.CanisterRanges{r})...)
+		}
+	}
+	return ranges
 }
 
 func cloneCanisterRanges(ranges certification.CanisterRanges) certification.CanisterRanges {
