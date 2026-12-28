@@ -45,8 +45,9 @@ type Client struct {
 }
 
 // HTTPResponseMetadata contains IC routing metadata exposed by API boundary
-// nodes. It is populated only by opt-in metadata methods so ordinary queries
-// do not pay for header extraction.
+// nodes, and for a query the state it was answered from. It is populated only
+// by opt-in metadata methods so ordinary queries do not pay for header
+// extraction.
 type HTTPResponseMetadata struct {
 	NodeID            string
 	SubnetID          string
@@ -55,6 +56,14 @@ type HTTPResponseMetadata struct {
 	Retries           int
 	StatusCode        int
 	RetryAfter        time.Duration
+	// StateTime is the block time of the state a query was answered from, in
+	// nanoseconds since the epoch: the timestamp its replica signed the reply
+	// with. A replica answers a query from its own copy of the state, and the
+	// replicas of a subnet answer from the state of one time until they hold
+	// the next block's, so of two replies of one canister the one with the
+	// earlier time was answered from the older state. Zero when the reply
+	// carried no signature.
+	StateTime int64
 }
 
 // NewClient creates a new client based on the given configuration.

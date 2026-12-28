@@ -90,6 +90,9 @@ func (q APIRequest[In, Out]) queryRawContext(
 	if err := cbor.Unmarshal(rawResp, &resp); err != nil {
 		return nil, metadata, err
 	}
+	if withMetadata && len(resp.Signatures) > 0 {
+		metadata.StateTime = resp.Signatures[0].Timestamp
+	}
 
 	// Verify query signatures.
 	if !skipVerification && q.a.verifySignatures {

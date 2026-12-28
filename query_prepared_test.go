@@ -170,6 +170,57 @@ func TestPreparedQueryRawReturnsBoundaryMetadata(t *testing.T) {
 	}
 }
 
+func TestPreparedQueryRawReturnsTheTimeOfTheStateItWasAnsweredFrom(t *testing.T) {
+	const stateTime = int64(1_798_472_914_888_330_054)
+	for name, tc := range map[string]struct {
+		signatures []map[string]any
+		want       int64
+	}{
+		"a signed reply tells the time its replica signed it with": {
+			signatures: []map[string]any{{"timestamp": stateTime, "signature": []byte{1}, "identity": principal.AnonymousID.Raw}},
+			want:       stateTime,
+		},
+		"a reply with no signature tells none": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			response := map[string]any{"status": "replied", "reply": map[string]any{"arg": []byte("raw reply")}}
+			if tc.signatures != nil {
+				response["signatures"] = tc.signatures
+			}
+			rawResponse, err := cbor.Marshal(response)
+			if err != nil {
+				t.Fatal(err)
+			}
+			host, _ := url.Parse("https://ic0.app")
+			a, err := New(Config{
+				ClientConfig: []ClientOption{
+					WithHostURL(host),
+					WithHttpClient(&http.Client{Transport: &recordingQueryTransport{response: rawResponse}}),
+				},
+				DisableSignedQueryVerification: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			query, err := a.PrepareQuery(principal.AnonymousID, "prepared", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, metadata, err := query.QueryRawContextWithMetadata(context.Background(), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if metadata.StateTime != tc.want {
+				t.Fatalf("state time = %d, want %d", metadata.StateTime, tc.want)
+			}
+			// The plain read does not ask for metadata and is told none.
+			if _, err := query.QueryRawContext(context.Background(), false); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 var preparedQuerySink *CandidAPIRequest
 var preparedQueryRawSink []byte
 var preparedQueryMetadataSink HTTPResponseMetadata
